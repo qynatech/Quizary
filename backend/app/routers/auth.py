@@ -6,6 +6,7 @@ from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.config import GOOGLE_CLIENT_ID
 from app.database import get_db
 from app.auth import hash_password, verify_password, create_access_token, revoke_token
 from app.models.user import User
@@ -22,6 +23,7 @@ from app.otp import (
 from app.ratelimit import limit_forgot_password, limit_login, limit_register
 from app.schemas.auth import (
     ForgotPasswordRequest,
+    GoogleLoginRequest,
     LoginRequest,
     OtpResendRequest,
     OtpVerifyRequest,
@@ -33,7 +35,8 @@ from app.schemas.auth import (
     TokenResponse,
     UserResponse,
 )
-from app.dependencies import get_current_user, security
+from app.dependencies import get_authenticated_user, security
+from app.services.google_auth import verify_google_id_token
 from app.services.settings import registration_is_open
 from app.utils import file_url
 
@@ -51,6 +54,7 @@ def _user_response(user: User, request: Request) -> UserResponse:
         role=user.role.value if user.role else "user",
         is_active=user.is_active,
         avatar=file_url(request, user.avatar),
+        needs_password_setup=user.password is None,
     )
 
 
@@ -180,10 +184,73 @@ def resend_otp(body: OtpResendRequest, db: Session = Depends(get_db)):
     return MessageResponse(message="A new verification code has been sent to your email.")
 
 
+@router.post("/google")
+def google_login(
+    request: Request,
+    body: GoogleLoginRequest,
+    db: Session = Depends(get_db),
+    _rl: None = Depends(limit_login),
+):
+    if not GOOGLE_CLIENT_ID:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Google login belum dikonfigurasi")
+    claims = verify_google_id_token(body.id_token, GOOGLE_CLIENT_ID)
+    if claims is None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Token Google tidak valid")
+    google_id = claims["sub"]
+    email = claims["email"].strip().lower()
+    display_name = (claims.get("name") or "").strip()[:100] or email.split("@")[0][:100]
+    now = _now_naive()
+
+    user = db.query(User).filter(User.google_id == google_id).first()
+    if user is None:
+        user = db.query(User).filter(User.email == email).first()
+        if user is None:
+            if not registration_is_open(db):
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Pendaftaran sedang ditutup")
+            user = User(
+                name=display_name,
+                email=email,
+                password=None,
+                google_id=google_id,
+                email_verified_at=now,
+                created_at=now,
+                updated_at=now,
+            )
+            db.add(user)
+            try:
+                db.commit()
+                db.refresh(user)
+            except IntegrityError:
+                # Race dua login Google/register email sama bersamaan.
+                db.rollback()
+                user = (
+                    db.query(User).filter(User.google_id == google_id).first()
+                    or db.query(User).filter(User.email == email).first()
+                )
+                if user is None:
+                    raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Terjadi konflik akun. Silakan coba lagi.")
+
+    if not user.is_active or user.deleted_at is not None:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Akun user tidak aktif")
+    if user.google_id and user.google_id != google_id:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Email sudah tertaut ke akun Google lain")
+    if not user.google_id:
+        # Email sudah dibuktikan Google — aman ditautkan ke akun email/password yang ada.
+        user.google_id = google_id
+        if not user.email_verified_at:
+            user.email_verified_at = now
+        user.updated_at = now
+        db.commit()
+        db.refresh(user)
+
+    token = create_access_token(user.id, user.role.value if user.role else "user")
+    return TokenResponse(token=token, user=_user_response(user, request))
+
+
 @router.post("/login")
 def login(request: Request, body: LoginRequest, db: Session = Depends(get_db), _rl: None = Depends(limit_login)):
     user = db.query(User).filter(User.email == body.email).first()
-    if not user or not verify_password(body.password, user.password):
+    if not user or not user.password or not verify_password(body.password, user.password):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password")
     if not user.email_verified_at:
         raise HTTPException(
@@ -199,7 +266,7 @@ def login(request: Request, body: LoginRequest, db: Session = Depends(get_db), _
 @router.post("/logout", response_model=MessageResponse)
 def logout(
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
-    _user: User = Depends(get_current_user),
+    _user: User = Depends(get_authenticated_user),
     db: Session = Depends(get_db),
 ):
     if credentials:
@@ -208,7 +275,7 @@ def logout(
 
 
 @router.get("/me")
-def me(request: Request, user: User = Depends(get_current_user)):
+def me(request: Request, user: User = Depends(get_authenticated_user)):
     # Fix #1 — avatar returned as full URL
     return _user_response(user, request)
 
@@ -219,6 +286,8 @@ def forgot_password(body: ForgotPasswordRequest, db: Session = Depends(get_db), 
     user = db.query(User).filter(User.email == body.email).first()
     if not user:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Email tidak terdaftar")
+    if not user.password:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Akun ini tidak memiliki kata sandi. Gunakan login Google.")
     if not user.email_verified_at:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -309,10 +378,10 @@ def reset_password(body: ResetPasswordRequest, db: Session = Depends(get_db), _r
 @router.put("/me/password", status_code=200, response_model=MessageResponse)
 def update_password(
     body: PasswordUpdateRequest,
-    user: User = Depends(get_current_user),
+    user: User = Depends(get_authenticated_user),
     db: Session = Depends(get_db),
 ):
-    if not verify_password(body.old_password, user.password):
+    if user.password is not None and (not body.old_password or not verify_password(body.old_password, user.password)):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Old password is incorrect")
     user.password = hash_password(body.new_password)
     db.commit()

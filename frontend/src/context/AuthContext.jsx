@@ -72,6 +72,36 @@ export function AuthProvider({ children }) {
     }
   }, [])
 
+  const loginWithGoogle = useCallback(async (idToken) => {
+    setLoading(true)
+    try {
+      const res = await api.post('/google', { id_token: idToken })
+      const data = res.data
+      localStorage.setItem('token', data.token)
+      localStorage.setItem('user', JSON.stringify(data.user))
+      setUser(data.user)
+      return data
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  const setupPassword = useCallback(async (password, password_confirmation) => {
+    setLoading(true)
+    try {
+      await api.put('/me/password', {
+        new_password: password,
+        new_password_confirmation: password_confirmation,
+      })
+      const res = await api.get('/me')
+      localStorage.setItem('user', JSON.stringify(res.data))
+      setUser(res.data)
+      return res.data
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
   const register = useCallback(async (name, email, password, password_confirmation) => {
     setLoading(true)
     try {
@@ -134,7 +164,7 @@ export function AuthProvider({ children }) {
   }, [])
 
   return (
-    <AuthContext.Provider value={{ user, loading, ready, login, register, verifyOtp, resendOtp, forgotPassword, verifyResetCode, resetPassword, logout, updateUser }}>
+    <AuthContext.Provider value={{ user, loading, ready, login, loginWithGoogle, setupPassword, register, verifyOtp, resendOtp, forgotPassword, verifyResetCode, resetPassword, logout, updateUser }}>
       {children}
     </AuthContext.Provider>
   )

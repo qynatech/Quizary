@@ -29,6 +29,7 @@ def _user_response(user: User, request: Request) -> UserResponse:
         role=user.role.value if user.role else UserRole.user.value,
         is_active=user.is_active,
         avatar=file_url(request, user.avatar),
+        needs_password_setup=user.password is None,
     )
 
 

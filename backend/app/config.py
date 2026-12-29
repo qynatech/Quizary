@@ -27,6 +27,9 @@ SMTP_USER = os.getenv("SMTP_USER", "")
 SMTP_PASSWORD = _secret_or_env("SMTP_PASSWORD")
 SMTP_FROM = os.getenv("SMTP_FROM", SMTP_USER)
 
+# Opsional: kosong = tombol Google login tidak bisa dipakai (endpoint balas 503).
+GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID", "")
+
 
 def get_smtp_config() -> dict[str, str | int]:
     """Baca SMTP config fresh per-request (hot-reload .env tanpa restart).

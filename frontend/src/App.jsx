@@ -14,6 +14,7 @@ import Register from './pages/auth/Register'
 import VerifyOtp from './pages/auth/VerifyOtp'
 import ForgotPassword from './pages/auth/ForgotPassword'
 import ResetPassword from './pages/auth/ResetPassword'
+import SetPassword from './pages/auth/SetPassword'
 import Dashboard from './pages/dashboard/Dashboard'
 import FormList from './pages/forms/FormList'
 import FormCreate from './pages/forms/FormCreate'
@@ -50,6 +51,18 @@ function ProtectedRoute({ children }) {
     const from = location.pathname + location.search
     return <Navigate to={`/login?next=${encodeURIComponent(from)}`} state={{ from }} replace />
   }
+  if (user.needs_password_setup) {
+    const from = location.pathname + location.search
+    return <Navigate to={`/set-password?next=${encodeURIComponent(from)}`} replace />
+  }
+  return children
+}
+
+function SetPasswordRoute({ children }) {
+  const { user, ready } = useAuth()
+  if (!ready) return null
+  if (!user) return <Navigate to="/login" replace />
+  if (!user.needs_password_setup) return <Navigate to={getAuthenticatedPath(user)} replace />
   return children
 }
 
@@ -74,6 +87,7 @@ function PublicRoute({ children }) {
   // /login → /q/... → /login (loop di Chrome desktop bertoken expired).
   if (!ready) return null
   if (user) {
+    if (user.needs_password_setup) return <Navigate to="/set-password" replace />
     if (user.role === 'admin') return <Navigate to={getAuthenticatedPath(user)} replace />
     const from = location.state?.from || new URLSearchParams(location.search).get('next')
     // cegah loop jika from masih halaman auth
@@ -91,6 +105,7 @@ function AppRoutes() {
       <Route path="/otp" element={<VerifyOtp />} />
       <Route path="/forgot-password" element={<PublicRoute><ForgotPassword /></PublicRoute>} />
       <Route path="/reset-password" element={<PublicRoute><ResetPassword /></PublicRoute>} />
+      <Route path="/set-password" element={<SetPasswordRoute><SetPassword /></SetPasswordRoute>} />
       <Route path="/q/:shortCode" element={<Suspense fallback={<PublicFallback />}><FormLanding /></Suspense>} />
       <Route path="/s/:submissionId" element={<Suspense fallback={<PublicFallback />}><AnswerQuiz /></Suspense>} />
       <Route path="/s/:submissionId/result" element={<Suspense fallback={<PublicFallback />}><QuizResult /></Suspense>} />

@@ -7,14 +7,17 @@ import { useAuth } from '../../hooks/useAuth'
 import { useRegistrationStatus } from '../../hooks/useRegistrationStatus'
 import { Button, Input, Card } from '../../components/ui'
 import { AuthShell } from '../../components/auth/AuthShell'
+import { GoogleAuthButton } from '../../components/auth/GoogleAuthButton'
+import { getAuthenticatedPath } from '../../lib/authRedirect'
 
 export default function Register() {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const location = useLocation()
-  const { register } = useAuth()
+  const { register, loginWithGoogle } = useAuth()
   const { registrationOpen, loading: registrationLoading } = useRegistrationStatus()
   const from = location.state?.from || new URLSearchParams(location.search).get('next') || '/'
+  const googleEnabled = Boolean(import.meta.env.VITE_GOOGLE_CLIENT_ID)
 
   const [form, setForm] = useState({
     name: '',
@@ -86,6 +89,26 @@ export default function Register() {
       } else {
         setError(msg || t('auth.somethingWrong'))
       }
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  async function handleGoogleCredential(credential) {
+    if (loading) return
+    setError('')
+    setLoading(true)
+    try {
+      const data = await loginWithGoogle(credential)
+      if (data.user.needs_password_setup) navigate('/set-password', { replace: true, state: { from } })
+      else navigate(getAuthenticatedPath(data.user, from), { replace: true })
+    } catch (err) {
+      const status = err.response?.status
+      const msg = err.response?.data?.message
+      if (status === 503) setError(t('auth.googleNotConfigured'))
+      else if (status === 403 && msg === 'Akun user tidak aktif') setError(t('auth.accountInactive'))
+      else if (status === 403 && msg === 'Pendaftaran sedang ditutup') setError(t('auth.registrationClosed'))
+      else setError(t('auth.googleFailed'))
     } finally {
       setLoading(false)
     }
@@ -212,6 +235,21 @@ export default function Register() {
             <Button type="submit" loading={loading} className="w-full" size="lg">
               {t('auth.getStarted')}
             </Button>
+
+            {googleEnabled && (
+              <>
+                <div className="flex items-center gap-3 text-xs text-gray-400 dark:text-gray-500">
+                  <span className="h-px flex-1 bg-gray-200 dark:bg-white/10" />
+                  {t('auth.or')}
+                  <span className="h-px flex-1 bg-gray-200 dark:bg-white/10" />
+                </div>
+                <GoogleAuthButton
+                  text="signup_with"
+                  onCredential={handleGoogleCredential}
+                  onError={() => setError(t('auth.googleFailed'))}
+                />
+              </>
+            )}
           </form>
         </Card>
       </motion.div>

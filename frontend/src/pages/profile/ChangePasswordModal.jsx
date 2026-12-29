@@ -98,7 +98,9 @@ export default function ChangePasswordModal({ show, onClose }) {
       for (const item of data.errors || []) fields[Object.keys(item)[0]] = item[Object.keys(item)[0]]
       const message = typeof data.message === 'string' ? data.message.toLowerCase() : ''
       const joined = `${message} ${Object.values(fields).join(' ')}`.toLowerCase()
-      if (fields.old_password || joined.includes('old password') || joined.includes('incorrect')) {
+      if (joined.includes('google')) {
+        toast.error(t('auth.useGoogleLogin'))
+      } else if (fields.old_password || joined.includes('old password') || joined.includes('incorrect')) {
         setErrors((prev) => ({ ...prev, old: t('profile.password.oldIncorrect') }))
       } else if (joined.includes('different from old')) {
         setErrors((prev) => ({ ...prev, pw: t('profile.password.sameAsOld') }))

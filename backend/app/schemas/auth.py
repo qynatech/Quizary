@@ -35,6 +35,10 @@ class LoginRequest(BaseModel):
     password: str = Field(min_length=1, max_length=72)
 
 
+class GoogleLoginRequest(BaseModel):
+    id_token: str = Field(min_length=20, max_length=4096)
+
+
 class OtpVerifyRequest(BaseModel):
     email: str = Field(min_length=5, max_length=150, pattern=r"^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$")
     code: str = Field(min_length=6, max_length=6, pattern=r"^\d{6}$")
@@ -52,6 +56,7 @@ class UserResponse(BaseModel):
     is_active: bool = True
     # avatar is always a full URL (resolved by the router before returning)
     avatar: Optional[str] = None
+    needs_password_setup: bool = False
 
     model_config = {"from_attributes": True}
 
@@ -95,7 +100,8 @@ class ResetPasswordRequest(BaseModel):
 
 
 class PasswordUpdateRequest(BaseModel):
-    old_password: str = Field(..., min_length=1, max_length=72)
+    # Kosong hanya untuk akun Google-only yang belum punya kata sandi.
+    old_password: Optional[str] = Field(None, min_length=1, max_length=72)
     new_password: str = Field(min_length=8, max_length=72)
     new_password_confirmation: str
 
@@ -110,6 +116,6 @@ class PasswordUpdateRequest(BaseModel):
     def passwords_match_and_different(self):
         if self.new_password != self.new_password_confirmation:
             raise ValueError("new_password_confirmation does not match new_password")
-        if self.old_password == self.new_password:
+        if self.old_password is not None and self.old_password == self.new_password:
             raise ValueError("New password must be different from old password")
         return self
