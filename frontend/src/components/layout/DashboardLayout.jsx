@@ -7,6 +7,7 @@ import { useAuth } from '../../hooks/useAuth'
 import { useTheme } from '../../hooks/useTheme'
 import { AppMark } from '../ui'
 import { resolveMediaUrl } from '../../lib/media'
+import CollaborateButton from '../collaboration/CollaborateButton'
 
 /* ── Mobile bottom nav ────────────────────────────────────── */
 function BottomNav({ hidden }) {
@@ -178,6 +179,8 @@ export default function DashboardLayout() {
 
   const location = useLocation()
   const isAiPage = location.pathname.startsWith('/forms/ai')
+  const formRouteMatch = location.pathname.match(/^\/forms\/(\d+)(?:\/|$)/)
+  const collabFormId = formRouteMatch ? formRouteMatch[1] : null
 
   const handleClickOutside = useCallback((e) => {
     if (dropdownRef.current && !dropdownRef.current.contains(e.target)) {
@@ -273,6 +276,7 @@ export default function DashboardLayout() {
               </div>
 
               <div className="flex items-center gap-1 ml-auto">
+                {collabFormId && <CollaborateButton formId={collabFormId} />}
 
                 <button
                   onClick={toggleTheme}

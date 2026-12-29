@@ -3,15 +3,17 @@ import re
 import secrets
 import shutil
 import uuid
+from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session, selectinload
 
 from app.database import get_db
-from app.dependencies import get_current_user, verify_form_owner
+from app.dependencies import get_current_user, verify_form_owner, verify_form_access
 from app.models.form import Form, FormStatus, FormType, SubmissionLimit, ScoringMode
 from app.models.form_category import FormCategory
+from app.models.form_collaborator import FormCollaborator
 from app.models.question import Question, QuestionType, Section
 from app.models.question_option import QuestionOption
 from app.models.image import Image
@@ -20,6 +22,7 @@ from app.models.answer import Answer
 from app.models.user import User
 from app.services.points import distribute_quiz_points
 from app.utils import UPLOAD_DIR, file_url, fmt_dt, now_wib, _delete_file
+from app.realtime import hub
 from app.schemas.form import (
     BatchPointsUpdate,
     FormBulkCategoryRequest,
@@ -100,7 +103,16 @@ def _verify_category(db: Session, category_id: int | None, user_id: int) -> Form
     return cat
 
 
-def _form_dict(form: Form, request: Request, db: Session | None = None) -> dict:
+def _next_form_timestamp(form: Form):
+    now = now_wib()
+    # MySQL DATETIME truncates microseconds; keep updated_at_token strictly
+    # increasing so rapid consecutive saves still reject stale clients.
+    if form.updated_at and now.replace(microsecond=0) <= form.updated_at.replace(microsecond=0):
+        return form.updated_at.replace(microsecond=0) + timedelta(seconds=1)
+    return now
+
+
+def _form_dict(form: Form, request: Request, db: Session | None = None, access_role: str = "owner") -> dict:
     """Serialize a Form ORM object to a dict with datetime strings and full banner URL."""
     cat = None
     if form.category_id:
@@ -145,10 +157,12 @@ def _form_dict(form: Form, request: Request, db: Session | None = None) -> dict:
         "reveal_score": form.reveal_score,
         "reveal_answers": form.reveal_answers,
         "scoring_mode": form.scoring_mode.value if form.scoring_mode else "auto",
-        "category_id": form.category_id,
-        "category": cat,
+        "category_id": form.category_id if access_role == "owner" else None,
+        "category": cat if access_role == "owner" else None,
+        "access_role": access_role,
         "created_at": fmt_dt(form.created_at),
         "updated_at": fmt_dt(form.updated_at),
+        "updated_at_token": form.updated_at.isoformat() if form.updated_at else None,
         # Jam server (WIB) — acuan validasi jadwal di background, tidak ditampilkan.
         "server_now": fmt_dt(now_wib()),
     }
@@ -168,7 +182,8 @@ def list_forms(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    q = db.query(Form).filter(Form.user_id == user.id)
+    collab_form_ids = db.query(FormCollaborator.form_id).filter(FormCollaborator.user_id == user.id)
+    q = db.query(Form).filter(or_(Form.user_id == user.id, Form.id.in_(collab_form_ids)))
     if status_filter:
         if status_filter not in FormStatus.__members__:
             raise HTTPException(status_code=422, detail="status must be draft, published, or closed")
@@ -178,6 +193,8 @@ def list_forms(
             raise HTTPException(status_code=422, detail="type must be form or quiz")
         q = q.filter(Form.type == FormType[type_filter])
     if category_id is not None:
+        # Kategori milik owner; form kolaborasi tidak punya kategori di sisi collaborator.
+        q = q.filter(Form.user_id == user.id)
         # 0 means uncategorized (category_id IS NULL) — optional support via -1
         if category_id == 0:
             q = q.filter(Form.category_id.is_(None))
@@ -229,16 +246,34 @@ def list_forms(
             cats = db.query(FormCategory).filter(FormCategory.id.in_(cat_ids)).all()
             cat_map = {c.id: c for c in cats}
 
-    return FormListResponse(
-        data=[
+    collab_ids: set[int] = set()
+    if forms:
+        collab_ids = {
+            row[0]
+            for row in db.query(FormCollaborator.form_id)
+            .filter(FormCollaborator.user_id == user.id, FormCollaborator.form_id.in_([f.id for f in forms]))
+            .all()
+        }
+    data = []
+    for f in forms:
+        role = "owner" if f.user_id == user.id else ("collaborator" if f.id in collab_ids else "owner")
+        is_owner = role == "owner"
+        data.append(
             FormListItem.model_validate(f).model_copy(update={
                 "question_count": counts.get(f.id, 0),
                 "respondent_count": resp_counts.get(f.id, 0),
                 "banner_path": file_url(request, f.banner_path),
-                "category": {"id": cat_map[f.category_id].id, "name": cat_map[f.category_id].name, "color": cat_map[f.category_id].color} if f.category_id and f.category_id in cat_map else None,
+                "access_role": role,
+                "category_id": f.category_id if is_owner else None,
+                "category": (
+                    {"id": cat_map[f.category_id].id, "name": cat_map[f.category_id].name, "color": cat_map[f.category_id].color}
+                    if is_owner and f.category_id and f.category_id in cat_map
+                    else None
+                ),
             })
-            for f in forms
-        ],
+        )
+    return FormListResponse(
+        data=data,
         meta={"total": total, "page": page, "per_page": per_page},
     )
 
@@ -313,16 +348,29 @@ def _delete_form_files(form: Form, db: Session) -> None:
 @router.delete("/forms")
 def bulk_delete_forms(
     body: FormBulkDeleteRequest,
+    request: Request,
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     """Bulk-delete formulir milik sendiri. Id asing / tidak ada diabaikan —
     respons berisi jumlah yang benar-benar terhapus."""
     forms = db.query(Form).filter(Form.user_id == user.id, Form.id.in_(body.form_ids)).all()
+    deleted_ids = [f.id for f in forms]
+    collab_pairs = (
+        db.query(FormCollaborator.form_id, FormCollaborator.user_id)
+        .filter(FormCollaborator.form_id.in_(deleted_ids))
+        .all()
+        if deleted_ids else []
+    )
     for form in forms:
         _delete_form_files(form, db)
         db.delete(form)
     db.commit()
+    client_id = request.headers.get("X-Client-Id")
+    for fid in deleted_ids:
+        hub.emit_form_event_nowait(fid, user.id, user.name, action="deleted", scope="form", client_id=client_id)
+    for fid, uid in collab_pairs:
+        hub.emit_form_removed_nowait(fid, uid)
     return {"deleted": len(forms), "message": f"{len(forms)} formulir berhasil dihapus"}
 
 
@@ -331,6 +379,7 @@ def bulk_delete_forms(
 @router.patch("/forms/category")
 def bulk_move_category(
     body: FormBulkCategoryRequest,
+    request: Request,
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -338,11 +387,14 @@ def bulk_move_category(
     Id asing / tidak ada diabaikan."""
     cat = _verify_category(db, body.category_id, user.id)
     forms = db.query(Form).filter(Form.user_id == user.id, Form.id.in_(body.form_ids)).all()
-    now = now_wib()
     for form in forms:
         form.category_id = body.category_id
-        form.updated_at = now
+        form.updated_at = _next_form_timestamp(form)
+    moved_ids = [f.id for f in forms]
     db.commit()
+    client_id = request.headers.get("X-Client-Id")
+    for fid in moved_ids:
+        hub.emit_form_event_nowait(fid, user.id, user.name, action="changed", scope="form", client_id=client_id)
     if body.category_id is None:
         return {"moved": len(forms), "message": f"{len(forms)} formulir dikeluarkan dari kategori"}
     return {"moved": len(forms), "message": f"{len(forms)} formulir dipindahkan ke {cat.name}"}
@@ -351,11 +403,17 @@ def bulk_move_category(
 # ── GET /forms/{id} ──────────────────────────────────────────────────────
 
 @router.get("/forms/{form_id}")
-def get_form(request: Request, form: Form = Depends(verify_form_owner), db: Session = Depends(get_db)):
+def get_form(
+    request: Request,
+    form: Form = Depends(verify_form_access),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
     form.last_opened_at = now_wib()
     db.commit()
     db.refresh(form)
-    return _form_dict(form, request, db)
+    role = "owner" if form.user_id == user.id else "collaborator"
+    return _form_dict(form, request, db, access_role=role)
 
 
 # ── PUT /forms/{form_id} ──────────────────────────────────────────────────────
@@ -364,10 +422,24 @@ def get_form(request: Request, form: Form = Depends(verify_form_owner), db: Sess
 def update_form(
     request: Request,
     body: FormUpdate,
-    form: Form = Depends(verify_form_owner),
+    form: Form = Depends(verify_form_access),
+    user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     update_data = body.model_dump(exclude_unset=True)
+    expected_token = update_data.pop("expected_updated_at", None)
+    if expected_token is not None:
+        current_token = form.updated_at.isoformat() if form.updated_at else None
+        if expected_token != current_token:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Form telah diubah oleh pengguna lain. Muat ulang untuk melihat perubahan terbaru.",
+            )
+    if "category_id" in update_data and form.user_id != user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Hanya pemilik form yang dapat mengubah kategori",
+        )
     update_data = _apply_setting_chain(update_data, form)
     will_publish = (
         update_data.get("status") == "published"
@@ -423,10 +495,11 @@ def update_form(
     if will_publish:
         _ensure_publishable(form, db)
 
-    form.updated_at = now_wib()
+    form.updated_at = _next_form_timestamp(form)
     db.commit()
     db.refresh(form)
-    return _form_dict(form, request, db)
+    role = "owner" if form.user_id == user.id else "collaborator"
+    return _form_dict(form, request, db, access_role=role)
 
 
 def _prepare_quiz_after_form_conversion(form_id: int, db: Session) -> None:
@@ -463,9 +536,16 @@ def _clear_correct_after_quiz_conversion(form_id: int, db: Session) -> None:
 
 @router.delete("/forms/{form_id}")
 def delete_form(form: Form = Depends(verify_form_owner), db: Session = Depends(get_db)):
+    collab_user_ids = [
+        row[0]
+        for row in db.query(FormCollaborator.user_id).filter(FormCollaborator.form_id == form.id).all()
+    ]
+    fid = form.id
     _delete_form_files(form, db)
     db.delete(form)
     db.commit()
+    for uid in collab_user_ids:
+        hub.emit_form_removed_nowait(fid, uid)
     return {"message": "Form and all related data have been deleted"}
 
 
@@ -474,14 +554,14 @@ def delete_form(form: Form = Depends(verify_form_owner), db: Session = Depends(g
 @router.patch("/forms/{form_id}/publish")
 def publish_form(
     body: FormPublishRequest,
-    form: Form = Depends(verify_form_owner),
+    form: Form = Depends(verify_form_access),
     db: Session = Depends(get_db),
 ):
     if body.status == "published":
         _ensure_publishable(form, db)
 
     form.status = _parse_enum(body.status, FormStatus, "status")
-    form.updated_at = now_wib()
+    form.updated_at = _next_form_timestamp(form)
     db.commit()
     return FormPublishResponse(
         message="Form published" if form.status == FormStatus.published else "Form moved to draft",
@@ -526,7 +606,8 @@ def _copy_stored_file(rel: str | None) -> str | None:
 @router.post("/forms/{form_id}/duplicate", status_code=201)
 def duplicate_form(
     request: Request,
-    form: Form = Depends(verify_form_owner),
+    form: Form = Depends(verify_form_access),
+    user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     """Duplikat penuh 1 form: semua setting, sections, soal, opsi, dan media
@@ -537,7 +618,7 @@ def duplicate_form(
     new_title = _copy_title(form.title)
 
     copy = Form(
-        user_id=form.user_id,
+        user_id=user.id,
         title=new_title,
         description=form.description,
         type=form.type,
@@ -559,7 +640,7 @@ def duplicate_form(
         reveal_score=form.reveal_score,
         reveal_answers=form.reveal_answers,
         scoring_mode=form.scoring_mode,
-        category_id=form.category_id,
+        category_id=form.category_id if form.user_id == user.id else None,
         short_code=_generate_short_code(db),
         created_at=now,
         updated_at=now,
@@ -644,7 +725,7 @@ def duplicate_form(
 @router.patch("/forms/{form_id}/questions/points")
 def batch_update_points(
     body: BatchPointsUpdate,
-    form: Form = Depends(verify_form_owner),
+    form: Form = Depends(verify_form_access),
     db: Session = Depends(get_db),
 ):
     if form.type != FormType.quiz:

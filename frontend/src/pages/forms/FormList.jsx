@@ -10,6 +10,7 @@ import { stripTags } from '../../lib/sanitize'
 import { resolveMediaUrl } from '../../lib/media'
 import { Button, Input, Card, PageHeader, EmptyState, CardSkeleton, SpotlightCard, RichText, CategoryManager, ConfirmModal } from '../../components/ui'
 import { usePageTour } from '../../features/tour/TourContext'
+import { useRealtimeEvents } from '../../context/RealtimeContext'
 
 const TABS = ['All', 'Draft', 'Published', 'Closed']
 
@@ -85,13 +86,20 @@ function FormVisual({ form, onMenu, menuOpen, selectionMode, badgeOffset }) {
       {/* subtle top gradient for legibility */}
       <div className="absolute inset-0 bg-gradient-to-b from-black/15 via-transparent to-transparent pointer-events-none" />
 
-      {/* category overlay - kiri atas, geser kanan saat checkbox seleksi tampil */}
-      {form.category && (
+      {/* category / collaboration overlay - kiri atas, geser kanan saat checkbox seleksi tampil */}
+      {(form.access_role === 'collaborator' || form.category) && (
         <div className={`absolute top-2.5 z-20 transition-all duration-150 ${badgeOffset ? 'left-12' : 'left-2.5'}`}>
-          <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold backdrop-blur-xl bg-white/90 dark:bg-ink-900/80 border border-white/60 dark:border-gray-700/60 shadow-[0_2px_12px_rgba(0,0,0,0.08)]">
-            <span className="w-2 h-2 rounded-full shadow-sm" style={{ backgroundColor: form.category.color || '#8B7CF6' }} />
-            <span className="text-ink dark:text-gray-100 max-w-[110px] truncate">{form.category.name}</span>
-          </span>
+          {form.access_role === 'collaborator' ? (
+            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold backdrop-blur-xl bg-white/90 dark:bg-ink-900/80 border border-white/60 dark:border-gray-700/60 shadow-[0_2px_12px_rgba(0,0,0,0.08)]">
+              <Users className="w-3 h-3 text-gray-500 dark:text-gray-400" />
+              <span className="text-ink dark:text-gray-100 max-w-[110px] truncate">{t('collab.collaboration')}</span>
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold backdrop-blur-xl bg-white/90 dark:bg-ink-900/80 border border-white/60 dark:border-gray-700/60 shadow-[0_2px_12px_rgba(0,0,0,0.08)]">
+              <span className="w-2 h-2 rounded-full shadow-sm" style={{ backgroundColor: form.category.color || '#8B7CF6' }} />
+              <span className="text-ink dark:text-gray-100 max-w-[110px] truncate">{form.category.name}</span>
+            </span>
+          )}
         </div>
       )}
 
@@ -169,15 +177,19 @@ function FormCardItem({ form, index, selected, selectedCount, selectionMode, onT
                     <button onClick={(e)=>{ e.stopPropagation(); onMenu(); onShare(form)}} className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-sm font-medium text-ink dark:text-gray-100 hover:bg-gray-50 dark:hover:bg-ink-700 transition-colors">
                       <Share2 className="w-4 h-4 text-gray-400" /> {t('forms.menuShare')}
                     </button>
-                    <button onClick={(e)=>{ e.stopPropagation(); onMenu(); onMove(form)}} className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-sm font-medium text-ink dark:text-gray-100 hover:bg-gray-50 dark:hover:bg-ink-700 transition-colors">
-                      <FolderInput className="w-4 h-4 text-primary" /> {t('forms.menuMoveCategory')}
-                    </button>
+                    {form.access_role !== 'collaborator' && (
+                      <button onClick={(e)=>{ e.stopPropagation(); onMenu(); onMove(form)}} className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-sm font-medium text-ink dark:text-gray-100 hover:bg-gray-50 dark:hover:bg-ink-700 transition-colors">
+                        <FolderInput className="w-4 h-4 text-primary" /> {t('forms.menuMoveCategory')}
+                      </button>
+                    )}
                     <button onClick={(e)=>{ e.stopPropagation(); onMenu(); onDuplicate(form)}} className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-sm font-medium text-ink dark:text-gray-100 hover:bg-gray-50 dark:hover:bg-ink-700 transition-colors">
                       <Copy className="w-4 h-4 text-gray-400" /> {t('forms.menuDuplicate')}
                     </button>
-                    <button onClick={(e)=>{ e.stopPropagation(); onMenu(); onDelete(form)}} className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-sm font-medium text-incorrect hover:bg-incorrect-soft transition-colors">
-                      <Trash2 className="w-4 h-4" /> {t('forms.menuDelete')}
-                    </button>
+                    {form.access_role !== 'collaborator' && (
+                      <button onClick={(e)=>{ e.stopPropagation(); onMenu(); onDelete(form)}} className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-sm font-medium text-incorrect hover:bg-incorrect-soft transition-colors">
+                        <Trash2 className="w-4 h-4" /> {t('forms.menuDelete')}
+                      </button>
+                    )}
                   </div>
                 </motion.div>
               </>
@@ -326,6 +338,24 @@ export default function FormList() {
   }
   useEffect(() => { fetchForms() }, [activeTab, activeCategory, meta.page, meta.per_page])
 
+  const refreshTimerRef = useRef(null)
+  useRealtimeEvents((msg) => {
+    if (!['forms.changed', 'form.removed', 'form.changed'].includes(msg.type)) return
+    if (msg.type === 'form.changed' && msg.scope === 'questions') return
+    if (msg.type === 'forms.changed') {
+      toast.info(t('collab.newFormAdded', { name: msg.actor_name || t('collab.someone') }))
+    }
+    if (msg.type === 'form.removed') {
+      toast.info(t('collab.formRemoved'))
+    }
+    if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current)
+    refreshTimerRef.current = setTimeout(() => {
+      fetchForms()
+      fetchCategories()
+    }, 400)
+  })
+  useEffect(() => () => { if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current) }, [])
+
   const handleCategoryChanged = (created, deletedId) => {
     fetchCategories()
     if (deletedId && activeCategory === deletedId) setActiveCategory(null)
@@ -393,8 +423,9 @@ export default function FormList() {
   // Seleksi bulk — reset tiap konteks daftar berubah (scope halaman ini saja)
   useEffect(() => { setSelected(new Set()); setMenuOpen(null) }, [activeTab, activeCategory, debouncedSearch, meta.page])
   const selectionMode = selected.size > 0
-  const selectedForms = useMemo(() => filtered.filter((f) => selected.has(f.id)), [filtered, selected])
-  const allSelected = filtered.length > 0 && filtered.every((f) => selected.has(f.id))
+  const selectableForms = useMemo(() => filtered.filter((f) => f.access_role !== 'collaborator'), [filtered])
+  const selectedForms = useMemo(() => selectableForms.filter((f) => selected.has(f.id)), [selectableForms, selected])
+  const allSelected = selectableForms.length > 0 && selectableForms.every((f) => selected.has(f.id))
 
   const tourVariant = loading ? 'loading' : filtered.length ? selectionMode ? 'data-selected' : 'data' : 'empty'
   const tourSteps = useMemo(() => loading ? [] : [
@@ -439,6 +470,8 @@ export default function FormList() {
   usePageTour('forms', { variant: tourVariant, variantKey: tourVariant, steps: tourSteps })
 
   const toggleSelect = (id) => {
+    const target = filtered.find((f) => f.id === id)
+    if (target?.access_role === 'collaborator') return
     setSelected((prev) => {
       const next = new Set(prev)
       if (next.has(id)) next.delete(id)
@@ -447,7 +480,7 @@ export default function FormList() {
     })
   }
   const toggleSelectAll = () => {
-    setSelected(allSelected ? new Set() : new Set(filtered.map((f) => f.id)))
+    setSelected(allSelected ? new Set() : new Set(selectableForms.map((f) => f.id)))
   }
   const clearSelection = () => { setSelected(new Set()); setMenuOpen(null) }
 

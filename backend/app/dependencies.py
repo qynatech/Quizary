@@ -6,6 +6,7 @@ from app.database import get_db
 from app.auth import decode_access_token, token_is_revoked
 from app.models.user import User, UserRole
 from app.models.form import Form
+from app.models.form_collaborator import FormCollaborator
 
 security = HTTPBearer(auto_error=False)
 
@@ -42,6 +43,29 @@ async def get_current_admin(
     return user
 
 
+def is_form_collaborator(db: Session, form_id: int, user_id: int) -> bool:
+    return db.query(FormCollaborator.id).filter(
+        FormCollaborator.form_id == form_id,
+        FormCollaborator.user_id == user_id,
+    ).first() is not None
+
+
+def can_access_form(db: Session, form: Form | None, user_id: int | None) -> bool:
+    if not form or not user_id:
+        return False
+    if form.user_id == user_id:
+        return True
+    return is_form_collaborator(db, form.id, user_id)
+
+
+def ensure_form_access(db: Session, form: Form | None, user: User, detail: str = "Anda tidak memiliki akses ke form ini") -> Form:
+    if not form:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Form not found")
+    if not can_access_form(db, form, user.id):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
+    return form
+
+
 def verify_form_owner(
     form_id: int,
     user: User = Depends(get_current_user),
@@ -53,6 +77,15 @@ def verify_form_owner(
     if form.user_id != user.id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You are not the owner of this form")
     return form
+
+
+def verify_form_access(
+    form_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> Form:
+    form = db.get(Form, form_id)
+    return ensure_form_access(db, form, user)
 
 
 async def get_optional_user(

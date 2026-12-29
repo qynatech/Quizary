@@ -1,8 +1,9 @@
 import axios from 'axios'
+import { getClientId } from '../lib/clientId'
 
 const api = axios.create({
   baseURL: import.meta.env.VITE_API_URL || 'http://localhost:8000/api',
-  headers: { 'ngrok-skip-browser-warning': 'true' },
+  headers: { 'ngrok-skip-browser-warning': 'true', 'X-Client-Id': getClientId() },
 })
 
 api.interceptors.request.use((config) => {

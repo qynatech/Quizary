@@ -10,7 +10,7 @@ from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session, selectinload
 
 from app.database import get_db
-from app.dependencies import get_current_user, get_optional_user
+from app.dependencies import can_access_form, get_current_user, get_optional_user
 from app.models.answer import Answer
 from app.models.answer_option import AnswerOption
 from app.models.form import Form, FormStatus, SubmissionLimit
@@ -458,7 +458,7 @@ def create_submission(
     if not form:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Form not found")
 
-    is_owner = bool(user and form.user_id == user.id)
+    is_owner = bool(user and can_access_form(db, form, user.id))
     # Publik hanya untuk published. Creator tetap bisa preview form draft/closed.
     if form.status != FormStatus.published and not is_owner:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Form not found")
@@ -664,7 +664,7 @@ def _verify_submission_access(
     session_token: str | None = None,
 ) -> None:
     form = db.get(Form, sub.form_id)
-    if form and user and form.user_id == user.id:
+    if form and user and can_access_form(db, form, user.id):
         return
     if sub.user_id and user and sub.user_id == user.id:
         return
@@ -1044,7 +1044,7 @@ def get_submission(
     # menunggu creator membuka dashboard.
     finalize_locked(db, sub, form)
 
-    is_owner = user and form.user_id == user.id
+    is_owner = bool(user and can_access_form(db, form, user.id))
     is_respondent = sub.user_id and user and sub.user_id == user.id
     has_session_token = bool(
         x_submission_token

@@ -2,7 +2,7 @@ from datetime import datetime, timezone, timedelta
 from typing import Optional, Annotated
 import re
 
-from pydantic import BaseModel, Field, model_validator, BeforeValidator
+from pydantic import BaseModel, Field, model_validator, BeforeValidator, field_validator
 
 WIB = timezone(timedelta(hours=7))
 
@@ -105,6 +105,7 @@ class FormUpdate(BaseModel):
     scoring_mode: Optional[str] = None
     status: Optional[str] = None
     category_id: Optional[int] = Field(None, ge=1)
+    expected_updated_at: Optional[str] = None
 
     @model_validator(mode="after")
     def validate_title(self):
@@ -174,6 +175,7 @@ class FormListItem(BaseModel):
     respondent_count: int = 0
     category_id: Optional[int] = None
     category: Optional[CategoryBrief] = None
+    access_role: str = "owner"
 
     model_config = {"from_attributes": True}
 
@@ -194,3 +196,23 @@ class FormBulkDeleteRequest(BaseModel):
 class FormBulkCategoryRequest(BaseModel):
     form_ids: list[Annotated[int, Field(ge=1)]] = Field(min_length=1, max_length=100)
     category_id: Optional[int] = Field(None, ge=1)
+
+
+class CollaboratorInvite(BaseModel):
+    email: str = Field(min_length=3, max_length=150)
+
+    @field_validator("email")
+    @classmethod
+    def validate_email(cls, v: str) -> str:
+        email = v.strip().lower()
+        if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+            raise ValueError("Format email tidak valid")
+        return email
+
+
+class CollaboratorItem(BaseModel):
+    user_id: int
+    name: str
+    email: str
+    avatar: Optional[str] = None
+    created_at: Optional[str] = None

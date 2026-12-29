@@ -11,7 +11,7 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
 from app.database import get_db
-from app.dependencies import get_current_user, verify_form_owner
+from app.dependencies import get_current_user, verify_form_access
 from app.models.form import Form
 from app.models.submission import Submission, SubmissionStatus
 from app.models.answer import Answer
@@ -45,7 +45,7 @@ router = APIRouter(tags=["results & dashboard"])
 
 @router.get("/forms/{form_id}/results/count")
 def count_results(
-    form: Form = Depends(verify_form_owner),
+    form: Form = Depends(verify_form_access),
     db: Session = Depends(get_db),
 ):
     """Total submission semua status (termasuk in_progress) untuk badge tab Results."""
@@ -55,7 +55,7 @@ def count_results(
 
 @router.get("/forms/{form_id}/results", response_model=ResultListResponse)
 def list_results(
-    form: Form = Depends(verify_form_owner),
+    form: Form = Depends(verify_form_access),
     status_filter: str | None = Query(None, alias="status"),
     sort: str | None = Query(None, alias="sort"),
     search: str | None = Query(None, min_length=1, max_length=100),
@@ -152,7 +152,7 @@ def list_results(
 @router.delete("/forms/{form_id}/results")
 def delete_results(
     body: ResultDeleteRequest,
-    form: Form = Depends(verify_form_owner),
+    form: Form = Depends(verify_form_access),
     db: Session = Depends(get_db),
 ):
     """Bulk-delete hasil. Id yang bukan milik form ini / sudah terhapus
@@ -181,7 +181,7 @@ def delete_results(
 def set_result_status(
     body: ResultStatusRequest,
     submission_id: int,
-    form: Form = Depends(verify_form_owner),
+    form: Form = Depends(verify_form_access),
     db: Session = Depends(get_db),
 ):
     """Creator mengatur ulang status hasil secara universal — membuka submission
@@ -254,7 +254,7 @@ def set_result_status(
 @router.patch("/forms/{form_id}/results/status")
 def set_bulk_result_status(
     body: ResultBulkStatusRequest,
-    form: Form = Depends(verify_form_owner),
+    form: Form = Depends(verify_form_access),
     db: Session = Depends(get_db),
 ):
     """Bulk update status submission."""
@@ -306,7 +306,7 @@ def set_bulk_result_status(
 
 
 @router.get("/forms/{form_id}/analytics", response_model=AnalyticsResponse)
-def get_analytics(form: Form = Depends(verify_form_owner), db: Session = Depends(get_db)):
+def get_analytics(form: Form = Depends(verify_form_access), db: Session = Depends(get_db)):
     subs = db.query(Submission).filter(
         Submission.form_id == form.id,
         Submission.status.in_([SubmissionStatus.submitted, SubmissionStatus.auto_submitted, SubmissionStatus.cheating]),
@@ -636,7 +636,7 @@ def _export_columns(form: Form, subs: list[Submission], db: Session, base_url: s
 @router.get("/forms/{form_id}/export/excel")
 def export_excel(
     request: Request,
-    form: Form = Depends(verify_form_owner),
+    form: Form = Depends(verify_form_access),
     db: Session = Depends(get_db),
     status: str | None = Query(None, alias="status"),
     sort: str | None = Query(None, alias="sort"),

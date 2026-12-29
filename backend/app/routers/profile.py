@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile, File
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.dependencies import get_current_user, verify_form_owner
+from app.dependencies import can_access_form, get_current_user, verify_form_access
 from app.models.form import Form as FormModel
 from app.models.image import Image
 from app.models.question import Question
@@ -96,7 +96,7 @@ def upload_avatar(
 async def upload_banner(
     request: Request,
     banner: UploadFile = File(...),
-    form: FormModel = Depends(verify_form_owner),
+    form: FormModel = Depends(verify_form_access),
     db: Session = Depends(get_db),
 ):
     old_path = form.banner_path
@@ -111,7 +111,7 @@ async def upload_banner(
 # ── DELETE /forms/{form_id}/banner ────────────────────────────────────────────
 @router.delete("/forms/{form_id}/banner", response_model=MessageResponse)
 def delete_banner(
-    form: FormModel = Depends(verify_form_owner),
+    form: FormModel = Depends(verify_form_access),
     db: Session = Depends(get_db),
 ):
     stored_path = form.banner_path
@@ -135,8 +135,8 @@ def add_question_image(
     if not q:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Question not found")
     f = db.get(FormModel, q.form_id)
-    if not f or f.user_id != user.id:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You are not the owner of this form")
+    if not f or not can_access_form(db, f, user.id):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Anda tidak memiliki akses ke form ini")
 
     file_path = _save_upload(image, "question-images")
     img = Image(question_id=question_id, path=file_path, created_at=now_wib())
@@ -162,8 +162,8 @@ def add_option_image(
     if not q:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Question not found")
     f = db.get(FormModel, q.form_id)
-    if not f or f.user_id != user.id:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You are not the owner of this form")
+    if not f or not can_access_form(db, f, user.id):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Anda tidak memiliki akses ke form ini")
 
     file_path = _save_upload(image, "question-images")
     img = Image(option_id=option_id, path=file_path, created_at=now_wib())
@@ -184,23 +184,21 @@ def delete_image(
     if not img:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Image not found")
 
-    # Resolve owner
-    owner_id: int | None = None
+    # Resolve owning form (owner or collaborator may delete form media)
+    form = None
     if img.question_id:
         q = db.get(Question, img.question_id)
         if q:
-            f = db.get(FormModel, q.form_id)
-            owner_id = f.user_id if f else None
+            form = db.get(FormModel, q.form_id)
     elif img.option_id:
         opt = db.get(QuestionOption, img.option_id)
         if opt:
             q = db.get(Question, opt.question_id)
             if q:
-                f = db.get(FormModel, q.form_id)
-                owner_id = f.user_id if f else None
+                form = db.get(FormModel, q.form_id)
 
-    if owner_id != user.id:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You are not the owner of this image")
+    if not can_access_form(db, form, user.id):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Anda tidak memiliki akses ke gambar ini")
 
     stored_path = img.path
     db.delete(img)
@@ -258,8 +256,8 @@ def delete_option_image(
     if not q:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Question not found")
     f = db.get(FormModel, q.form_id)
-    if not f or f.user_id != user.id:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You are not the owner of this form")
+    if not f or not can_access_form(db, f, user.id):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Anda tidak memiliki akses ke form ini")
 
     img = db.query(Image).filter(Image.id == image_id, Image.option_id == option_id).first()
     if not img:

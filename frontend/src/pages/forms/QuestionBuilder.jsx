@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useMemo, useCallback, memo } from 'react'
-import { useParams } from 'react-router-dom'
+import { useParams, useNavigate } from 'react-router-dom'
 import { motion, AnimatePresence } from 'framer-motion'
 import { Plus, GripVertical, Upload, Check, HelpCircle, Trash2, Image as ImageIcon, X, Layers, Download, TextQuote, Unlink, ChevronDown, ChevronUp, Pencil, Copy } from 'lucide-react'
 import {
@@ -16,6 +16,8 @@ import { useToast } from '../../hooks/useToast'
 import { useTranslation } from 'react-i18next'
 import { useHoldSelect } from '../../hooks/useHoldSelect'
 import { usePageTour } from '../../features/tour/TourContext'
+import { useAuth } from '../../hooks/useAuth'
+import { useFormRealtime, FormPresenceProvider, useFormPresence, presenceAt, PresenceTags } from '../../context/RealtimeContext'
 import { isAudioUrl, resolveMediaUrl } from '../../lib/media'
 import { stripTags } from '../../lib/sanitize'
 import { Button, Input, Select, Toggle, Card, Badge, ConfirmModal, PageHeader, FormSubNav, FormBackButton, EmptyState, CardSkeleton, RichTextEditor, RichText, AnswerKeyEditor } from '../../components/ui'
@@ -770,6 +772,8 @@ function QuestionForm({ initial, onSave, onCancel, loading, isQuiz, errors, ques
 
 const QuestionCard = memo(function QuestionCard({ question, index, onDelete, onDuplicate, duplicating, isDragging, isQuiz, selected, onToggleSelect, groupId, groupIndex, _groupSize, moveButtons }) {
   const { t } = useTranslation()
+  const { users: presenceUsers, selfId } = useFormPresence()
+  const activePresence = presenceAt(presenceUsers, 'question', question.id, selfId)
   const typeLabels = {
     multiple_choice: t('questionBuilder.typeMultipleChoice'),
     checkbox: t('questionBuilder.typeCheckbox'),
@@ -783,7 +787,11 @@ const QuestionCard = memo(function QuestionCard({ question, index, onDelete, onD
     file_upload: t('questionBuilder.typeFileUpload'),
   }
    return (
-     <Card data-tour="question-card" className={`transition-all ${isDragging ? 'shadow-lift border-primary/40 opacity-60' : selected ? '!border-primary ring-2 ring-primary/30 bg-primary-50/40 dark:bg-primary-900/15' : 'hover:border-gray-400 dark:hover:border-gray-700'} ${groupId ? 'border-l-4 !border-l-primary/50' : ''}`}>
+     <Card
+       data-tour="question-card"
+       data-question-card={question.id}
+       style={activePresence.length ? { boxShadow: `0 0 0 2px ${activePresence[0].color}55` } : undefined}
+       className={`transition-all ${isDragging ? 'shadow-lift border-primary/40 opacity-60' : selected ? '!border-primary ring-2 ring-primary/30 bg-primary-50/40 dark:bg-primary-900/15' : 'hover:border-gray-400 dark:hover:border-gray-700'} ${groupId ? 'border-l-4 !border-l-primary/50' : ''}`}>
 
       <div className="flex items-start justify-between gap-3 mb-3">
         <div className="flex items-center gap-3 min-w-0">
@@ -795,6 +803,7 @@ const QuestionCard = memo(function QuestionCard({ question, index, onDelete, onD
             {selected ? <Check className="w-3.5 h-3.5" strokeWidth={3} /> : index + 1}
           </span>
           <Badge scheme="gray">{typeLabels[question.type]}</Badge>
+          <PresenceTags users={activePresence} />
           {groupId && (
             <Badge scheme="primary" title="Story group questions always appear in sequence even with shuffle active. Select question(s) then click Ungroup to remove.">
               <span className="hidden sm:inline">{t('questionBuilder.groupLabel', { n: groupIndex })}</span>
@@ -1104,7 +1113,7 @@ const SortableGroupCard = memo(function SortableGroupCard({ groupId, questions: 
                           onClick={(e) => e.stopPropagation()}
                           onContextMenu={(e) => e.stopPropagation()}
                         >
-                          <Card className="border-primary/50 shadow-card" onPointerDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()}>
+                          <Card data-question-editor={q.id} className="border-primary/50 shadow-card" onPointerDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()}>
                             <div className="flex items-center justify-between gap-3 mb-4">
                               <span className="font-display font-semibold text-ink dark:text-gray-100 text-sm">Edit Soal {gIdx + 1}</span>
                               <button onClick={onCancel} className="p-1.5 rounded-lg text-gray-400 hover:text-ink hover:bg-gray-100 dark:hover:bg-ink-800"><X className="w-4 h-4" /></button>
@@ -1170,16 +1179,19 @@ const SortableGroupCard = memo(function SortableGroupCard({ groupId, questions: 
 
 function QuestionItem({ q, index, onEdit, onDelete, onDuplicate, duplicating, isQuiz, selected, onToggleSelect, editOpen, onSave, onCancel, saveLoading, errors, sections, sectionsAllowed, groupId, groupIndex, groupSize, onMove, totalCount, selectCount, scoringMode, onDirtyChange }) {
   const { t } = useTranslation()
+  const { users: presenceUsers, selfId } = useFormPresence()
+  const editorPresence = presenceAt(presenceUsers, 'question', q.id, selfId)
   if (editOpen) {
     return (
       <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="md:pl-7">
-        <Card className="border-primary/50 shadow-card">
+        <Card data-question-editor={q.id} style={editorPresence.length ? { boxShadow: `0 0 0 2px ${editorPresence[0].color}55` } : undefined} className="border-primary/50 shadow-card">
           <div className="flex items-center justify-between gap-3 mb-5">
             <div className="flex items-center gap-3 min-w-0">
               <span className="w-6 h-6 rounded-full bg-primary text-white text-xs font-bold flex items-center justify-center shrink-0">
                 {index + 1}
               </span>
               <h3 className="font-display font-semibold text-ink dark:text-gray-100">Edit Question {index + 1}</h3>
+              <PresenceTags users={editorPresence} />
             </div>
             <button
               onClick={onCancel}
@@ -1310,8 +1322,10 @@ function SectionDropZone({ _sectionId, children }) {
 
 export default function QuestionBuilder() {
   const { formId } = useParams()
+  const navigate = useNavigate()
   const toast = useToast()
   const { t } = useTranslation()
+  const { user } = useAuth()
   const typeLabels = {
     multiple_choice: t('questionBuilder.typeMultipleChoice'),
     checkbox: t('questionBuilder.typeCheckbox'),
@@ -1341,6 +1355,8 @@ export default function QuestionBuilder() {
   const [form, setForm] = useState(null)
   const [questions, setQuestions] = useState([])
   const [sections, setSections] = useState([])
+  const [remoteNotice, setRemoteNotice] = useState('')
+  const [remotePending, setRemotePending] = useState(false)
   const [newSectionOpen, setNewSectionOpen] = useState(false)
   const [newSectionTitle, setNewSectionTitle] = useState('')
   const [editingSectionId, setEditingSectionId] = useState(null)
@@ -1523,6 +1539,47 @@ export default function QuestionBuilder() {
     load()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [formId])
+
+  const { presence, setPresence } = useFormRealtime(formId, {
+    onChanged: (ev) => {
+      if (ev.action === 'deleted') { navigate('/forms'); return }
+      setRemoteNotice(ev.actor_name || '')
+      const busy = showForm || formDirtyRef.current || reorderSaving
+      if (busy) { setRemotePending(true); return }
+      setRemotePending(false)
+      load(true)
+    },
+    onRemoved: () => {
+      toast.error(t('collab.removedFromForm'))
+      navigate('/forms')
+    },
+  })
+
+  useEffect(() => {
+    if (!remoteNotice || remotePending) return
+    const timer = setTimeout(() => setRemoteNotice(''), 4000)
+    return () => clearTimeout(timer)
+  }, [remoteNotice, remotePending])
+
+  const handleReloadRemote = () => {
+    setRemotePending(false)
+    setRemoteNotice('')
+    closeForm()
+    load(true)
+  }
+
+  const handleFocusCapture = (e) => {
+    const editor = e.target.closest?.('[data-question-editor]')
+    if (editor) {
+      setPresence({ type: 'question', id: editor.dataset.questionEditor })
+      return
+    }
+    const card = e.target.closest?.('[data-question-card]')
+    if (card) setPresence({ type: 'question', id: card.dataset.questionCard })
+  }
+  const handleBlurCapture = (e) => {
+    if (!e.currentTarget.contains(e.relatedTarget)) setPresence(null)
+  }
 
   const handleSaveQuestion = async (data) => {
     if (!data) return false
@@ -2158,8 +2215,11 @@ export default function QuestionBuilder() {
 
   if (!form) return null
 
+  const newQuestionPresence = presenceAt(presence, 'question', 'new', user?.id)
+
   return (
-    <div>
+    <FormPresenceProvider users={presence} selfId={user?.id}>
+    <div onFocusCapture={handleFocusCapture} onBlurCapture={handleBlurCapture}>
       <FormBackButton />
 
       <PageHeader
@@ -2239,6 +2299,18 @@ export default function QuestionBuilder() {
         />
       </div>
 
+      {remotePending && (
+        <div className="mt-4 flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3 rounded-xl border border-warn/30 bg-warn-soft px-4 py-3 text-sm text-ink dark:text-gray-100" role="status">
+          <span className="flex-1">{t('collab.remoteChanged', { name: remoteNotice || t('collab.someone') })}</span>
+          <Button size="sm" variant="secondary" onClick={handleReloadRemote}>{t('collab.reloadNow')}</Button>
+        </div>
+      )}
+      {remoteNotice && !remotePending && (
+        <p className="mt-3 text-xs text-gray-500 dark:text-gray-400" role="status">
+          {t('collab.remoteSynced', { name: remoteNotice })}
+        </p>
+      )}
+
       <SectionManager
         formId={formId}
         show={showSectionManager}
@@ -2278,13 +2350,14 @@ export default function QuestionBuilder() {
             exit={{ opacity: 0, height: 0 }}
             className="overflow-hidden mt-6"
           >
-             <Card data-tour="builder-editor">
+             <Card data-tour="builder-editor" data-question-editor="new" style={newQuestionPresence.length ? { boxShadow: `0 0 0 2px ${newQuestionPresence[0].color}55` } : undefined}>
                <div className="flex items-center gap-2 mb-5">
 
                 <span className="w-6 h-6 rounded-full bg-primary-50 text-primary text-xs font-bold flex items-center justify-center">
                   <Plus className="w-3.5 h-3.5" />
                 </span>
                 <h3 className="font-display font-semibold text-ink dark:text-gray-100">{t('questionBuilder.addNewQuestion')}</h3>
+                <PresenceTags users={newQuestionPresence} />
               </div>
               <QuestionForm
                 onSave={(data) => handleSaveQuestion(data)}
@@ -2864,5 +2937,6 @@ export default function QuestionBuilder() {
         )}
       </AnimatePresence>
     </div>
+    </FormPresenceProvider>
   )
 }

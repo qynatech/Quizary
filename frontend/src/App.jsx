@@ -6,6 +6,7 @@ import { AuthProvider } from './context/AuthContext.jsx'
 import { useAuth } from './hooks/useAuth'
 import { getAuthenticatedPath } from './lib/authRedirect'
 import { ToastProvider } from './context/ToastContext.jsx'
+import { RealtimeProvider } from './context/RealtimeContext.jsx'
 import { TourProvider } from './features/tour/TourContext'
 import DashboardLayout from './components/layout/DashboardLayout'
 import AdminLayout from './components/layout/AdminLayout'
@@ -138,11 +139,13 @@ export default function App() {
       <MotionConfig reducedMotion="user">
         <PreferencesProvider>
           <AuthProvider>
-            <ToastProvider>
-              <TourProvider>
-                <AppRoutes />
-              </TourProvider>
-            </ToastProvider>
+            <RealtimeProvider>
+              <ToastProvider>
+                <TourProvider>
+                  <AppRoutes />
+                </TourProvider>
+              </ToastProvider>
+            </RealtimeProvider>
           </AuthProvider>
         </PreferencesProvider>
       </MotionConfig>

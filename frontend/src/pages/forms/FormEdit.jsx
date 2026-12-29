@@ -10,6 +10,8 @@ import { stripTags } from '../../lib/sanitize'
 import { resolveMediaUrl } from '../../lib/media'
 import { useTranslation } from 'react-i18next'
 import { usePageTour } from '../../features/tour/TourContext'
+import { useAuth } from '../../hooks/useAuth'
+import { useFormRealtime, presenceAt, PresenceTags } from '../../context/RealtimeContext'
 
 function ShareLink({ value }) {
   const { t } = useTranslation()
@@ -68,6 +70,7 @@ export default function FormEdit() {
   const navigate = useNavigate()
   const toast = useToast()
   const { t } = useTranslation()
+  const { user } = useAuth()
   const fileRef = useRef(null)
   const qrRef = useRef(null)
   const [form, setForm] = useState(null)
@@ -86,6 +89,9 @@ export default function FormEdit() {
   // Bobot manual pending: ikut unsaved changes, dikirim saat Save (tanpa Apply).
   const [manualPoints, setManualPoints] = useState(5)
   const [initialManualPoints, setInitialManualPoints] = useState(5)
+  const [remoteNotice, setRemoteNotice] = useState('')
+  const [remotePending, setRemotePending] = useState(false)
+  const [conflict, setConflict] = useState(false)
   const titleRef = useRef(null)
   const timerRef = useRef(null)
   const designRef = useRef(null)
@@ -107,20 +113,39 @@ export default function FormEdit() {
     setInitialManualPoints(initial)
   }
 
+  const applyFormResponse = (data) => {
+    setForm(data)
+    setBase(data)
+    const minutes = data.timer_seconds ? String(Math.round(data.timer_seconds / 60)) : ''
+    setTimerMinutes(minutes)
+    setInitialTimerMinutes(minutes)
+  }
+
+  const refreshQuestions = (syncPoints = false) => {
+    api.get(`/forms/${id}/questions`).then((qRes) => {
+      setQuestions(qRes.data.data)
+      if (syncPoints) syncManualPoints(qRes.data.data)
+    }).catch(() => { })
+  }
+
+  const reloadFormFromServer = () => (
+    api.get(`/forms/${id}`)
+      .then((res) => {
+        applyFormResponse(res.data)
+        if (res.data.type === 'quiz') refreshQuestions(false)
+      })
+      .catch(() => { })
+  )
+
   useEffect(() => {
     api.get(`/forms/${id}`)
       .then((res) => {
-        setForm(res.data)
-        setBase(res.data)
-        const minutes = res.data.timer_seconds ? String(Math.round(res.data.timer_seconds / 60)) : ''
-        setTimerMinutes(minutes)
-        setInitialTimerMinutes(minutes)
-        if (res.data.type === 'quiz') {
-          api.get(`/forms/${id}/questions`).then((qRes) => { setQuestions(qRes.data.data); syncManualPoints(qRes.data.data) }).catch(() => { })
-        }
+        applyFormResponse(res.data)
+        if (res.data.type === 'quiz') refreshQuestions(true)
       })
       .catch(() => navigate('/forms'))
       .finally(() => setLoading(false))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id, navigate])
 
   const handleChange = (e) => {
@@ -257,10 +282,57 @@ export default function FormEdit() {
     const pointsChanged = manualPoints !== initialManualPoints
     return JSON.stringify(normalize()) !== JSON.stringify(baseSnapshot()) || timerChanged || pointsChanged
   }, [form, base, timerMinutes, initialTimerMinutes, manualPoints, initialManualPoints])
+  const dirtyRef = useRef(false)
+  useEffect(() => { dirtyRef.current = dirty }, [dirty])
+
+  const { presence, setPresence } = useFormRealtime(id, {
+    onChanged: (ev) => {
+      if (ev.action === 'deleted') { navigate('/forms'); return }
+      if (ev.scope === 'questions') {
+        if (form?.type === 'quiz' && !dirtyRef.current) refreshQuestions(false)
+        return
+      }
+      setRemoteNotice(ev.actor_name || '')
+      if (dirtyRef.current) {
+        setRemotePending(true)
+        return
+      }
+      reloadFormFromServer()
+      setRemotePending(false)
+      setConflict(false)
+    },
+    onRemoved: () => {
+      toast.error(t('collab.removedFromForm'))
+      navigate('/forms')
+    },
+  })
+
+  useEffect(() => {
+    if (!remoteNotice || remotePending) return
+    const timer = setTimeout(() => setRemoteNotice(''), 4000)
+    return () => clearTimeout(timer)
+  }, [remoteNotice, remotePending])
+
+  const handleReloadRemote = () => {
+    setRemotePending(false)
+    setConflict(false)
+    setRemoteNotice('')
+    setErrors({})
+    reloadFormFromServer()
+  }
+
+  const handleFocusCapture = (e) => {
+    const el = e.target.closest?.('[data-presence-field]')
+    if (el) setPresence({ type: 'field', id: el.dataset.presenceField })
+  }
+  const handleBlurCapture = (e) => {
+    if (!e.currentTarget.contains(e.relatedTarget)) setPresence(null)
+  }
 
   const buildPayload = () => ({
     ...normalize(),
     timer_seconds: timerMinutes ? Number(timerMinutes) * 60 : null,
+    expected_updated_at: base?.updated_at_token || null,
   })
 
   const localizeFieldError = (field, msg) => {
@@ -371,8 +443,15 @@ export default function FormEdit() {
         api.get(`/forms/${id}/questions`).then((qRes) => setQuestions(qRes.data.data)).catch(() => { })
       }
       setErrors({})
+      setRemotePending(false)
+      setConflict(false)
       toast.success(t('formEdit.saved'))
     } catch (err) {
+      if (err.response?.status === 409) {
+        setConflict(true)
+        setRemotePending(true)
+        return
+      }
       applyFieldErrors(err)
     } finally {
       setSaving(false)
@@ -549,8 +628,11 @@ export default function FormEdit() {
   // tetap berlaku berapa pun display style-nya.
   const isQuiz = form.type === 'quiz'
 
+  const titlePresence = presenceAt(presence, 'field', 'title', user?.id)
+  const descPresence = presenceAt(presence, 'field', 'description', user?.id)
+
   return (
-    <div>
+    <div onFocusCapture={handleFocusCapture} onBlurCapture={handleBlurCapture}>
       <FormBackButton />
 
       <div data-tour="form-edit-header">
@@ -569,13 +651,31 @@ export default function FormEdit() {
 
       <FormSubNav formId={id} className="mt-5" hasUnsavedChanges={dirty} />
 
+      {(remotePending || conflict) && (
+        <div className="mt-4 flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3 rounded-xl border border-warn/30 bg-warn-soft px-4 py-3 text-sm text-ink dark:text-gray-100" role="status">
+          <span className="flex-1">
+            {conflict ? t('collab.conflict') : t('collab.remoteChanged', { name: remoteNotice || t('collab.someone') })}
+          </span>
+          <Button size="sm" variant="secondary" onClick={handleReloadRemote}>{t('collab.reloadNow')}</Button>
+        </div>
+      )}
+      {remoteNotice && !remotePending && !conflict && (
+        <p className="mt-3 text-xs text-gray-500 dark:text-gray-400" role="status">
+          {t('collab.remoteSynced', { name: remoteNotice })}
+        </p>
+      )}
+
       <div className="mt-6 grid grid-cols-1 lg:grid-cols-[1fr_320px] gap-6">
         <div className="space-y-6 order-2 lg:order-1 min-w-0">
            <SectionCard data-tour="form-edit-basics" title={t('formEdit.basicInfo')} icon={<Info className="w-4 h-4" />}>
 
             <div className="space-y-5">
-              <div ref={titleRef}>
-                <span className="field-label">{t('formEdit.titleLabel')}</span>
+              <div
+                ref={titleRef}
+                data-presence-field="title"
+                style={titlePresence.length ? { boxShadow: `0 0 0 2px ${titlePresence[0].color}40`, borderRadius: '0.75rem' } : undefined}
+              >
+                <span className="field-label flex items-center gap-2">{t('formEdit.titleLabel')} <PresenceTags users={titlePresence} /></span>
                 <RichTextEditor
                   value={form.title || ''}
                   onChange={(html) => { setForm((prev) => ({ ...prev, title: html })); setErrors((p) => ({ ...p, title: undefined })) }}
@@ -585,8 +685,11 @@ export default function FormEdit() {
                 />
                 {errors.title && <p className="field-error mt-1" role="alert">{errors.title}</p>}
               </div>
-              <div>
-                <span className="field-label">{t('formEdit.descLabel')}</span>
+              <div
+                data-presence-field="description"
+                style={descPresence.length ? { boxShadow: `0 0 0 2px ${descPresence[0].color}40`, borderRadius: '0.75rem' } : undefined}
+              >
+                <span className="field-label flex items-center gap-2">{t('formEdit.descLabel')} <PresenceTags users={descPresence} /></span>
                 <RichTextEditor
                   value={form.description || ''}
                   onChange={(html) => { setForm((prev) => ({ ...prev, description: html })); setErrors((p) => ({ ...p, description: undefined })) }}
@@ -882,11 +985,13 @@ export default function FormEdit() {
                   {errors.thank_you_message && <p className="field-error" role="alert">{errors.thank_you_message}</p>}
                 </div>
               </div>
-              <div className="pt-3 mt-1 border-t border-gray-100 dark:border-gray-800">
-                <Button onClick={() => setShowDelete(true)} variant="ghost-danger" size="sm" icon={<Trash2 className="w-4 h-4" />}>
-                  {t('formEdit.delete')}
-                </Button>
-              </div>
+              {form.access_role !== 'collaborator' && (
+                <div className="pt-3 mt-1 border-t border-gray-100 dark:border-gray-800">
+                  <Button onClick={() => setShowDelete(true)} variant="ghost-danger" size="sm" icon={<Trash2 className="w-4 h-4" />}>
+                    {t('formEdit.delete')}
+                  </Button>
+                </div>
+              )}
             </div>
           </SectionCard>
         </div>

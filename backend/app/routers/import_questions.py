@@ -11,7 +11,7 @@ from fastapi import Form as ApiForm
 from sqlalchemy.orm import Session, selectinload
 
 from app.database import get_db
-from app.dependencies import verify_form_owner
+from app.dependencies import verify_form_access
 from app.models.form import Form, ScoringMode
 from app.routers.questions import _insert_order_for_section
 from app.models.image import Image
@@ -778,7 +778,7 @@ def _save_blob(ext: str, blob: bytes) -> str:
 
 @router.post("/forms/{form_id}/import/docx", status_code=201)
 def import_docx(
-    form: Form = Depends(verify_form_owner),
+    form: Form = Depends(verify_form_access),
     db: Session = Depends(get_db),
     file: UploadFile = File(...),
     section_id: int | None = ApiForm(None),
@@ -1304,7 +1304,7 @@ def _export_add_answer_key(paragraph, raw: str):
 
 
 @router.get("/forms/{form_id}/export/docx")
-def export_docx(form: Form = Depends(verify_form_owner), db: Session = Depends(get_db)):
+def export_docx(form: Form = Depends(verify_form_access), db: Session = Depends(get_db)):
     """Export seluruh soal form ke .docx format template import (round-trip).
 
     Cermin parser import: nomor `N.`, opsi `A.`-`J.`, `Answer: B` / `A, C`,

@@ -7,7 +7,7 @@ import uuid
 from sqlalchemy.orm import Session, selectinload
 
 from app.database import get_db
-from app.dependencies import get_current_user, verify_form_owner
+from app.dependencies import can_access_form, get_current_user, verify_form_access
 from app.models.answer import Answer
 from app.models.form import Form
 from app.models.image import Image
@@ -15,6 +15,7 @@ from app.models.question import Question, QuestionType, Section
 from app.models.question_option import QuestionOption
 from app.models.submission import Submission, SubmissionStatus
 from app.models.user import User
+from app.realtime import hub
 from app.services.points import distribute_quiz_points
 from app.utils import file_url, now_wib, write_limited, MAX_QUESTION_MEDIA_BYTES, _delete_file, UPLOAD_DIR
 from app.schemas.question import (
@@ -56,8 +57,8 @@ def _get_question_or_404(q_id: int, db: Session) -> Question:
 
 def _ensure_owner(q: Question, user: User, db: Session) -> Form:
     form = db.get(Form, q.form_id)
-    if not form or form.user_id != user.id:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You are not the owner of this form")
+    if not form or not can_access_form(db, form, user.id):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Anda tidak memiliki akses ke form ini")
     return form
 
 
@@ -133,7 +134,7 @@ def _build_question(q: Question, request: Request) -> dict:
 @router.get("/forms/{form_id}/questions")
 def list_questions(
     request: Request,
-    form: Form = Depends(verify_form_owner),
+    form: Form = Depends(verify_form_access),
     db: Session = Depends(get_db),
 ):
     # ponytail: preload options+images bulk — 500 SELECT jadi 3
@@ -163,14 +164,15 @@ def _get_section_or_404(section_id: int, db: Session) -> Section:
 @router.patch("/sections/reorder")
 def reorder_sections(
     body: SectionReorderRequest,
+    request: Request,
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     form = db.get(Form, body.form_id)
     if not form:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Form not found")
-    if form.user_id != user.id:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You are not the owner of this form")
+    if not can_access_form(db, form, user.id):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Anda tidak memiliki akses ke form ini")
 
     section_ids = {row[0] for row in db.query(Section.id).filter(Section.form_id == form.id).all()}
     if set(body.orders) != section_ids:
@@ -216,6 +218,10 @@ def reorder_sections(
             q.order_index = idx
 
     db.commit()
+    hub.emit_form_event_nowait(
+        form.id, user.id, user.name, scope="questions",
+        client_id=request.headers.get("X-Client-Id"),
+    )
     return {"message": "Section order updated"}
 
 
@@ -233,7 +239,7 @@ def _section_dict(section: Section) -> dict:
 
 @router.get("/forms/{form_id}/sections")
 def list_sections(
-    form: Form = Depends(verify_form_owner),
+    form: Form = Depends(verify_form_access),
     db: Session = Depends(get_db),
 ):
     sections = (
@@ -248,7 +254,7 @@ def list_sections(
 @router.post("/forms/{form_id}/sections", status_code=201)
 def create_section(
     body: SectionCreate,
-    form: Form = Depends(verify_form_owner),
+    form: Form = Depends(verify_form_access),
     db: Session = Depends(get_db),
 ):
     max_order = (
@@ -279,8 +285,8 @@ def update_section(
 ):
     section = _get_section_or_404(section_id, db)
     form = db.get(Form, section.form_id)
-    if not form or form.user_id != user.id:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Anda bukan pemilik form ini")
+    if not form or not can_access_form(db, form, user.id):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Anda tidak memiliki akses ke form ini")
     if body.title is not None:
         section.title = body.title
     db.commit()
@@ -296,8 +302,8 @@ def delete_section(
 ):
     section = _get_section_or_404(section_id, db)
     form = db.get(Form, section.form_id)
-    if not form or form.user_id != user.id:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Anda bukan pemilik form ini")
+    if not form or not can_access_form(db, form, user.id):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Anda tidak memiliki akses ke form ini")
     other_sections = (
         db.query(Section)
         .filter(Section.form_id == section.form_id, Section.id != section.id)
@@ -462,7 +468,7 @@ def _relocate_to_section_end(db: Session, question: Question, sections: list[Sec
 def create_question(
     request: Request,
     body: QuestionCreate,
-    form: Form = Depends(verify_form_owner),
+    form: Form = Depends(verify_form_access),
     db: Session = Depends(get_db),
 ):
     # Ensure at least one section exists — auto-create "Default" if needed.
@@ -955,7 +961,7 @@ def bulk_active_count(
     db: Session = Depends(get_db),
 ):
     form = db.get(Form, form_id)
-    if not form or form.user_id != user.id:
+    if not form or not can_access_form(db, form, user.id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Form not found")
     count = db.query(Submission).filter(
         Submission.form_id == form_id,
@@ -974,7 +980,7 @@ def bulk_delete_questions(
     db: Session = Depends(get_db),
 ):
     form = db.get(Form, form_id)
-    if not form or form.user_id != user.id:
+    if not form or not can_access_form(db, form, user.id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Form not found")
     ids = body.get("question_ids", [])
     if not ids:
@@ -1000,7 +1006,7 @@ def bulk_move_section(
     db: Session = Depends(get_db),
 ):
     form = db.get(Form, form_id)
-    if not form or form.user_id != user.id:
+    if not form or not can_access_form(db, form, user.id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Form not found")
     ids = body.question_ids
     target_id = body.section_id
@@ -1072,14 +1078,15 @@ def bulk_move_section(
 @router.patch("/questions/reorder")
 def reorder_questions(
     body: ReorderRequest,
+    request: Request,
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     form = db.get(Form, body.form_id)
     if not form:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Form not found")
-    if form.user_id != user.id:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You are not the owner of this form")
+    if not can_access_form(db, form, user.id):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Anda tidak memiliki akses ke form ini")
 
     form_ids = {row[0] for row in db.query(Question.id).filter(Question.form_id == form.id, Question.is_deleted.is_(False)).all()}
     if set(body.orders) != form_ids:
@@ -1098,6 +1105,10 @@ def reorder_questions(
         q.order_index = idx
 
     db.commit()
+    hub.emit_form_event_nowait(
+        form.id, user.id, user.name, scope="questions",
+        client_id=request.headers.get("X-Client-Id"),
+    )
     return {"message": "Question order updated"}
 
 
@@ -1109,7 +1120,7 @@ def reorder_questions(
 def group_questions(
     body: QuestionGroupRequest,
     request: Request,
-    form: Form = Depends(verify_form_owner),
+    form: Form = Depends(verify_form_access),
     db: Session = Depends(get_db),
 ):
     questions = (
@@ -1146,7 +1157,7 @@ def add_questions_to_group(
     group_id: str,
     body: GroupAddRequest,
     request: Request,
-    form: Form = Depends(verify_form_owner),
+    form: Form = Depends(verify_form_access),
     db: Session = Depends(get_db),
 ):
     # ponytail: 1 query untuk cek grup, 1 query untuk soal baru — tanpa N+1
@@ -1178,7 +1189,7 @@ def add_questions_to_group(
 def ungroup_questions(
     form_id: int,
     group_id: str,
-    form: Form = Depends(verify_form_owner),
+    form: Form = Depends(verify_form_access),
     db: Session = Depends(get_db),
 ):
     members = (
@@ -1202,7 +1213,7 @@ def remove_question_from_group(
     form_id: int,
     group_id: str,
     question_id: int,
-    form: Form = Depends(verify_form_owner),
+    form: Form = Depends(verify_form_access),
     db: Session = Depends(get_db),
 ):
     q = (

@@ -41,7 +41,7 @@ def get_public_form(
     # can explain the state instead of showing a confusing 404. The creator
     # (is_owner) gets a preview notice; everyone else sees status-based messaging.
     form = _get_form_by_code(short_code, db)
-    is_owner = bool(user and form.user_id == user.id)
+    is_owner = bool(user and can_access_form(db, form, user.id))
     question_count = db.query(Question).filter(Question.form_id == form.id, Question.is_deleted.is_(False)).count()
     return {
         "id": form.id,
@@ -75,7 +75,7 @@ def start_form_check(
     user: User | None = Depends(get_optional_user),
 ):
     form = _get_form_by_code(short_code, db)
-    is_owner = bool(user and form.user_id == user.id)
+    is_owner = bool(user and can_access_form(db, form, user.id))
 
     # Sweep sesi kedaluwarsa — submission yang ditinggal lama di-auto-submit.
     auto_submit_expired_for_form(db, form)
@@ -206,7 +206,7 @@ def _owns_submission(
 ) -> bool:
     """Kepemilikan submission untuk endpoint publik (aturan sama dengan
     _verify_submission_access di submissions router)."""
-    if user and form.user_id == user.id:
+    if user and can_access_form(db, form, user.id):
         return True
     if sub.user_id and user and sub.user_id == user.id:
         return True
